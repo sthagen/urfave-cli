@@ -225,6 +225,9 @@ func HandleExitCoder(err error)
     for the ExitCoder interface, and OsExiter will be called with the last exit
     code found, or exit code 1 if no ExitCoder is found.
 
+    An ExitCoder that is wrapped with fmt.Errorf("%w") is handled the same way,
+    so adding context to an error does not lose its exit code.
+
     This function is the default error-handling behavior for a Command.
 
 func ShowCommandHelpAndExit(ctx context.Context, cmd *Command, command string, code int)
@@ -358,7 +361,7 @@ type BoolWithInverseFlag struct {
 	Required         bool                                        `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                        `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                      `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                        `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                        `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            bool                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *bool                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                    `json:"aliases"`          // Aliases that are allowed for this flag
@@ -550,11 +553,18 @@ type Command struct {
 	// cli.go uses text/template to render templates. You can
 	// render custom help text by setting this variable.
 	CustomRootCommandHelpTemplate string `json:"-"`
-	// SliceFlagSeparator is used to customize the separator for SliceFlag, the default is ","
+	// SliceFlagSeparator is used to customize the separator for slice and map flags, the default is ",".
+	// A value is split by the command that parses it. If that command leaves this empty, the
+	// separator of its nearest ancestor that sets one is used, so a separator set on the root
+	// applies to every subcommand. A subcommand can set "," to use the default again.
 	SliceFlagSeparator string `json:"sliceFlagSeparator"`
-	// DisableSliceFlagSeparator is used to disable SliceFlagSeparator, the default is false
+	// DisableSliceFlagSeparator is used to disable SliceFlagSeparator, the default is false.
+	// It only applies to values parsed by this command, including an ancestor's flags given
+	// after this command's name. Subcommands do not inherit it.
 	DisableSliceFlagSeparator bool `json:"disableSliceFlagSeparator"`
-	// MapFlagKeyValueSeparator is used to customize the separator for MapFlag, the default is "="
+	// MapFlagKeyValueSeparator is used to customize the separator for MapFlag, the default is "=".
+	// Like SliceFlagSeparator, it is inherited from the nearest ancestor that sets one, and a
+	// subcommand can set "=" to use the default again.
 	MapFlagKeyValueSeparator string `json:"mapFlagKeyValueSeparator"`
 	// Boolean to enable short-option handling so user can combine several
 	// single-character bool arguments into one
@@ -851,7 +861,7 @@ func (cmd *Command) VisibleFlags() []Flag
     VisibleFlags returns a slice of the Flags with Hidden=false
 
 func (cmd *Command) VisiblePersistentFlags() []Flag
-    VisiblePersistentFlags returns a slice of LocalFlag with Persistent=true and
+    VisiblePersistentFlags returns a slice of LocalFlag with Local=false and
     Hidden=false.
 
 func (cmd *Command) Walk(fn func(*Command) error) error
@@ -1023,7 +1033,7 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 	Required         bool                                     `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                     `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                   `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                     `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                     `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            T                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *T                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                 `json:"aliases"`          // Aliases that are allowed for this flag
@@ -1142,12 +1152,12 @@ var FlagEnvHinter FlagEnvHintFunc = withEnvHint
     details. This is used by the default FlagStringer.
 
 type FlagFileHintFunc func(filePath, str string) string
-    FlagFileHintFunc is used by the default FlagStringFunc to annotate flag help
-    with the file path details.
+    FlagFileHintFunc annotates flag help with the file path details. It is not
+    used by the default FlagStringFunc.
 
 var FlagFileHinter FlagFileHintFunc = withFileHint
-    FlagFileHinter annotates flag help message with the environment variable
-    details. This is used by the default FlagStringer.
+    FlagFileHinter annotates flag help message with the file path details.
+    It is not used by the default FlagStringer.
 
 type FlagNamePrefixFunc func(fullName []string, placeholder string) string
     FlagNamePrefixFunc is used by the default FlagStringFunc to create prefix

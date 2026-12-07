@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -19,7 +22,7 @@ type BoolWithInverseFlag struct {
 	Required         bool                                        `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                        `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                      `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                        `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                        `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            bool                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *bool                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                    `json:"aliases"`          // Aliases that are allowed for this flag
@@ -90,6 +93,12 @@ func (bif *BoolWithInverseFlag) PreParse() error {
 		dest = new(bool)
 	}
 	*dest = bif.Value
+	// flag state is per-run, see FlagBase.PreParse
+	bif.count = 0
+	bif.hasBeenSet = false
+	bif.fromSource = false
+	bif.pset = false
+	bif.nset = false
 	bif.value = &boolValue{
 		destination: dest,
 		count:       bif.Config.Count,
@@ -110,9 +119,7 @@ func (bif *BoolWithInverseFlag) PostParse() error {
 
 	if !bif.hasBeenSet {
 		if val, source, found := bif.Sources.LookupWithSource(); found {
-			if val == "" {
-				val = "false"
-			}
+			val = cmp.Or(strings.TrimSpace(val), "false")
 			if err := bif.Set(bif.Name, val); err != nil {
 				return fmt.Errorf(
 					"could not parse %[1]q as %[2]T value from %[3]s for flag %[4]s: %[5]s",
@@ -156,7 +163,13 @@ func (bif *BoolWithInverseFlag) Set(name, val string) error {
 		if bif.pset {
 			return bif.errBothSet()
 		}
-		if err := bif.value.Set("false"); err != nil {
+		// the inverse name sets the opposite of its value, so
+		// --no-env=false is the same as --env=true
+		v, err := strconv.ParseBool(val)
+		if err != nil {
+			return errors.New("parse error")
+		}
+		if err := bif.value.Set(strconv.FormatBool(!v)); err != nil {
 			return err
 		}
 		bif.nset = true

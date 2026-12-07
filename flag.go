@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -16,7 +17,9 @@ const (
 	disableSliceFlagSeparator       = false
 )
 
-var slPfx = fmt.Sprintf("sl:::%d:::", time.Now().UTC().UnixNano())
+var slPfx = sync.OnceValue(func() string {
+	return fmt.Sprintf("sl:::%d:::", time.Now().UTC().UnixNano())
+})
 
 // GenerateShellCompletionFlag enables shell completion
 var GenerateShellCompletionFlag Flag = &BoolFlag{
@@ -61,8 +64,8 @@ var FlagNamePrefixer FlagNamePrefixFunc = prefixedNames
 // details. This is used by the default FlagStringer.
 var FlagEnvHinter FlagEnvHintFunc = withEnvHint
 
-// FlagFileHinter annotates flag help message with the environment variable
-// details. This is used by the default FlagStringer.
+// FlagFileHinter annotates flag help message with the file path details. It
+// is not used by the default FlagStringer.
 var FlagFileHinter FlagFileHintFunc = withFileHint
 
 // FlagsByName is a slice of Flag.

@@ -109,7 +109,7 @@ func TestShowCommandHelpAndExit(t *testing.T) {
 		Writer: output,
 	}
 
-	ShowCommandHelpAndExit(context.Background(), cmd, "ok", 42)
+	ShowCommandHelpAndExit(t.Context(), cmd, "ok", 42)
 
 	require.Equal(t, 42, lastExitCode)
 }
@@ -303,9 +303,9 @@ func Test_Version_Custom_Flags(t *testing.T) {
 func Test_helpCommand_Action_ErrorIfNoTopic(t *testing.T) {
 	cmd := &Command{}
 
-	_ = cmd.Run(context.Background(), []string{"foo", "bar"})
+	_ = cmd.Run(t.Context(), []string{"foo", "bar"})
 
-	err := helpCommandAction(context.Background(), cmd)
+	err := helpCommandAction(t.Context(), cmd)
 	require.Error(t, err, "expected error from helpCommandAction()")
 
 	exitErr, ok := err.(*exitError)
@@ -399,6 +399,62 @@ func TestHelpCommand_FullName(t *testing.T) {
 	}
 }
 
+func TestHelpCommand_NestedPath(t *testing.T) {
+	testCases := []struct {
+		name     string
+		args     []string
+		contains string
+	}{
+		{
+			name:     "help with a subcommand path",
+			args:     []string{"app", "help", "cmd", "subcmd"},
+			contains: "app cmd subcmd - runs subcmd",
+		},
+		{
+			name:     "help with a subcommand alias in the path",
+			args:     []string{"app", "help", "cmd", "s"},
+			contains: "app cmd subcmd - runs subcmd",
+		},
+		{
+			name:     "help flag with a subcommand path",
+			args:     []string{"app", "-h", "cmd", "subcmd"},
+			contains: "app cmd subcmd - runs subcmd",
+		},
+		{
+			name:     "help stops at an arg that is not a subcommand",
+			args:     []string{"app", "help", "cmd", "nope"},
+			contains: "app cmd - runs cmd",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := &bytes.Buffer{}
+			cmd := &Command{
+				Name: "app",
+				Commands: []*Command{
+					{
+						Name:  "cmd",
+						Usage: "runs cmd",
+						Commands: []*Command{
+							{
+								Name:    "subcmd",
+								Aliases: []string{"s"},
+								Usage:   "runs subcmd",
+							},
+						},
+					},
+				},
+				Writer:    out,
+				ErrWriter: out,
+			}
+
+			r := require.New(t)
+			r.NoError(cmd.Run(buildTestContext(t), tc.args))
+			r.Contains(out.String(), tc.contains)
+		})
+	}
+}
+
 func Test_helpCommand_HideHelpCommand(t *testing.T) {
 	buf := &bytes.Buffer{}
 	cmd := &Command{
@@ -422,9 +478,9 @@ func Test_helpCommand_HideHelpFlag(t *testing.T) {
 
 func Test_helpSubcommand_Action_ErrorIfNoTopic(t *testing.T) {
 	cmd := &Command{}
-	_ = cmd.Run(context.Background(), []string{"foo", "bar"})
+	_ = cmd.Run(t.Context(), []string{"foo", "bar"})
 
-	err := helpCommandAction(context.Background(), cmd)
+	err := helpCommandAction(t.Context(), cmd)
 	require.Error(t, err, "expected error from helpCommandAction(), but got nil")
 
 	exitErr, ok := err.(*exitError)
@@ -1930,7 +1986,7 @@ func TestWrappedCommandHelp(t *testing.T) {
 
 	r := require.New(t)
 
-	r.NoError(ShowCommandHelp(context.Background(), cmd, "add"))
+	r.NoError(ShowCommandHelp(t.Context(), cmd, "add"))
 	r.Equal(`NAME:
    cli.test add - add a task
                   to the list
@@ -2249,7 +2305,6 @@ func Test_checkShellCompleteFlag(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			shellCompletion, args := checkShellCompleteFlag(tt.cmd, tt.arguments)
@@ -2375,12 +2430,38 @@ func TestCommandHelpSuggest(t *testing.T) {
 
 	cmd.setupDefaults([]string{"foo"})
 
-	err := ShowCommandHelp(context.Background(), cmd, "put")
+	err := ShowCommandHelp(t.Context(), cmd, "put")
 	assert.ErrorContains(t, err, "No help topic for 'put'. putz")
+}
+
+func TestCommandHelpSuggestHiddenCommand(t *testing.T) {
+	cmd := &Command{
+		Suggest: true,
+		Commands: []*Command{
+			{
+				Name:   "putz",
+				Hidden: true,
+			},
+			{
+				Name: "pull",
+			},
+		},
+	}
+
+	cmd.setupDefaults([]string{"foo"})
+
+	err := ShowCommandHelp(t.Context(), cmd, "put")
+	assert.EqualError(t, err, "No help topic for 'put'. pull")
 }
 
 func TestWrapLine(t *testing.T) {
 	assert.Equal(t, "    ", wrapLine("    ", 0, 3, " "))
+}
+
+func TestWrapLineCountsRunes(t *testing.T) {
+	// "é" is one column but two bytes.
+	assert.Equal(t, "ab  éé", wrapLine("ab  éé", 0, 6, ""))
+	assert.Equal(t, "éé éé éé\néé éé éé\néé", wrapLine("éé éé éé éé éé éé éé", 0, 8, ""))
 }
 
 func TestPrintHelpCustomTemplateError(t *testing.T) {
@@ -2454,4 +2535,30 @@ func skipIfNoTemplates(t *testing.T) {
 	if !templatesSupported {
 		t.Skip("custom templates are not supported with urfave_cli_no_template build tag")
 	}
+}
+
+func TestCommandListAlignsNonASCIINames(t *testing.T) {
+	out := &bytes.Buffer{}
+	cmd := &Command{
+		Name:            "app",
+		Writer:          out,
+		HideHelpCommand: true,
+		Commands: []*Command{
+			{Name: "café", Usage: "order a coffee"},
+			{Name: "tea", Usage: "order a tea"},
+			{Name: "naïve", Usage: "skip the checks\nand the prompts", Category: "modes"},
+			{Name: "fast", Usage: "go fast", Category: "modes"},
+		},
+	}
+
+	require.NoError(t, cmd.Run(t.Context(), []string{"app", "--help"}))
+	require.Contains(t, out.String(), `COMMANDS:
+   café  order a coffee
+   tea   order a tea
+
+   modes:
+     naïve  skip the checks
+            and the prompts
+     fast   go fast
+`)
 }

@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -31,8 +30,6 @@ func partialCompletionCommand(output *bytes.Buffer, ran *bool) *Command {
 }
 
 func TestPartialFlagCompletionAfterPositionalArgument(t *testing.T) {
-	originalArgs := os.Args
-	t.Cleanup(func() { os.Args = originalArgs })
 	for _, scope := range []struct {
 		name string
 		path []string
@@ -50,8 +47,7 @@ func TestPartialFlagCompletionAfterPositionalArgument(t *testing.T) {
 				args := append([]string{"app"}, scope.path...)
 				args = append(args, positional...)
 				args = append(args, "--pa", completionFlag)
-				os.Args = args
-				if err := cmd.Run(context.Background(), args); err != nil {
+				if err := cmd.Run(t.Context(), args); err != nil {
 					t.Fatal(err)
 				}
 				if got := output.String(); got != scope.want {
@@ -66,8 +62,6 @@ func TestPartialFlagCompletionAfterPositionalArgument(t *testing.T) {
 }
 
 func TestPartialFlagCompletionAfterDoubleDash(t *testing.T) {
-	originalArgs := os.Args
-	t.Cleanup(func() { os.Args = originalArgs })
 	for _, path := range [][]string{nil, {"sub"}, {"sub", "nested"}} {
 		t.Run(strings.Join(path, "/"), func(t *testing.T) {
 			var output bytes.Buffer
@@ -75,8 +69,7 @@ func TestPartialFlagCompletionAfterDoubleDash(t *testing.T) {
 			cmd := partialCompletionCommand(&output, &ran)
 			args := append([]string{"app"}, path...)
 			args = append(args, "--", "--pa", completionFlag)
-			os.Args = args
-			if err := cmd.Run(context.Background(), args); err != nil {
+			if err := cmd.Run(t.Context(), args); err != nil {
 				t.Fatal(err)
 			}
 			if output.Len() != 0 || ran {
@@ -95,7 +88,7 @@ func TestPartialFlagCustomCompletionArgs(t *testing.T) {
 		got = append([]string(nil), cmd.Args().Slice()...)
 	}
 	args := []string{"app", "sub", "value", "--pa", completionFlag}
-	if err := cmd.Run(context.Background(), args); err != nil {
+	if err := cmd.Run(t.Context(), args); err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"value", "--pa"}; !reflect.DeepEqual(got, want) {
@@ -112,7 +105,7 @@ func TestPartialFlagCompletionDisabled(t *testing.T) {
 	cmd := partialCompletionCommand(&output, &ran)
 	cmd.EnableShellCompletion = false
 	args := []string{"app", "sub", "value", "--pa", completionFlag}
-	if err := cmd.Run(context.Background(), args); err == nil {
+	if err := cmd.Run(t.Context(), args); err == nil {
 		t.Fatal("disabled completion accepted an undefined flag")
 	}
 	if ran || strings.Contains(output.String(), "--param-sub-one\n--param-sub-two\n") {

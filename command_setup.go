@@ -80,9 +80,13 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 		tracef("visiting all flags given AllowExtFlags=true (cmd=%[1]q)", cmd.Name)
 		// add global flags added by other packages
 		flag.VisitAll(func(f *flag.Flag) {
-			// skip test flags
-			if !strings.HasPrefix(f.Name, ignoreFlagPrefix) {
-				cmd.Flags = append(cmd.Flags, &extFlag{f})
+			// skip test flags, and flags whose name a flag of this command
+			// or a persistent flag of an ancestor already has, as that flag
+			// wins. An ancestor's Go flags are persistent too.
+			if !strings.HasPrefix(f.Name, ignoreFlagPrefix) &&
+				!flagNamesInUse(cmd.allFlags(), []string{f.Name}) &&
+				!cmd.hasPersistentFlagNameOnAncestor(f.Name) {
+				cmd.Flags = append(cmd.Flags, &extFlag{f: f, set: flag.CommandLine.Set})
 			}
 		})
 	}
@@ -123,16 +127,17 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 	}
 
 	if isRoot && cmd.EnableShellCompletion || cmd.ConfigureShellCompletionCommand != nil {
-		completionCommand := buildCompletionCommand(cmd.Name)
-
+		name := completionCommandName
 		if cmd.ShellCompletionCommandName != "" {
 			tracef(
 				"setting completion command name (%[1]q) from "+
 					"cmd.ShellCompletionCommandName (cmd=%[2]q)",
 				cmd.ShellCompletionCommandName, cmd.Name,
 			)
-			completionCommand.Name = cmd.ShellCompletionCommandName
+			name = cmd.ShellCompletionCommandName
 		}
+
+		completionCommand := buildCompletionCommand(cmd.Name, name)
 
 		tracef("appending completionCommand (cmd=%[1]q)", cmd.Name)
 		cmd.appendCommand(completionCommand)
@@ -208,10 +213,8 @@ func (cmd *Command) setupSubcommand() {
 func flagNamesInUse(flags []Flag, names []string) bool {
 	for _, name := range names {
 		for _, fl := range flags {
-			for _, flagName := range fl.Names() {
-				if flagName == name {
-					return true
-				}
+			if slices.Contains(fl.Names(), name) {
+				return true
 			}
 		}
 	}

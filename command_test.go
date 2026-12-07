@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -166,10 +167,9 @@ func TestCommandFlagParsing(t *testing.T) {
 	}{
 		// Test normal "not ignoring flags" flow
 		{testArgs: []string{"test-cmd", "-break", "blah", "blah"}, skipFlagParsing: false, useShortOptionHandling: false, expectedErr: "flag provided but not defined: -break"},
-		{testArgs: []string{"test-cmd", "blah", "blah"}, skipFlagParsing: true, useShortOptionHandling: false},                                        // Test SkipFlagParsing without any args that look like flags
-		{testArgs: []string{"test-cmd", "blah", "-break"}, skipFlagParsing: true, useShortOptionHandling: false},                                      // Test SkipFlagParsing with random flag arg
-		{testArgs: []string{"test-cmd", "blah", "-help"}, skipFlagParsing: true, useShortOptionHandling: false},                                       // Test SkipFlagParsing with "special" help flag arg
-		{testArgs: []string{"test-cmd", "blah", "-h"}, skipFlagParsing: false, useShortOptionHandling: true, expectedErr: "No help topic for 'blah'"}, // Test UseShortOptionHandling
+		{testArgs: []string{"test-cmd", "blah", "blah"}, skipFlagParsing: true, useShortOptionHandling: false},   // Test SkipFlagParsing without any args that look like flags
+		{testArgs: []string{"test-cmd", "blah", "-break"}, skipFlagParsing: true, useShortOptionHandling: false}, // Test SkipFlagParsing with random flag arg
+		{testArgs: []string{"test-cmd", "blah", "-help"}, skipFlagParsing: true, useShortOptionHandling: false},  // Test SkipFlagParsing with "special" help flag arg
 	}
 
 	for _, c := range cases {
@@ -184,7 +184,7 @@ func TestCommandFlagParsing(t *testing.T) {
 				SkipFlagParsing: c.skipFlagParsing,
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			t.Cleanup(cancel)
 
 			r := require.New(t)
@@ -225,9 +225,9 @@ func TestParseAndRunShortOpts(t *testing.T) {
 		{testArgs: &stringSliceArgs{v: []string{"test", "-i", "ivalue", "arg1"}}, expectedArgs: &stringSliceArgs{v: []string{"arg1"}}},
 		{testArgs: &stringSliceArgs{v: []string{"test", "-i"}}, expectedErr: "flag needs an argument: -i"},
 		// a flag that takes a value has to be the last one of a group
-		{testArgs: &stringSliceArgs{v: []string{"test", "-ia"}}, expectedErr: "flag needs an argument: i"},
-		{testArgs: &stringSliceArgs{v: []string{"test", "-ia", "ivalue"}}, expectedErr: "flag needs an argument: i"},
-		{testArgs: &stringSliceArgs{v: []string{"test", "-aic"}}, expectedErr: "flag needs an argument: i"},
+		{testArgs: &stringSliceArgs{v: []string{"test", "-ia"}}, expectedErr: "flag needs an argument: -i"},
+		{testArgs: &stringSliceArgs{v: []string{"test", "-ia", "ivalue"}}, expectedErr: "flag needs an argument: -i"},
+		{testArgs: &stringSliceArgs{v: []string{"test", "-aic"}}, expectedErr: "flag needs an argument: -i"},
 		{testArgs: &stringSliceArgs{v: []string{"test", "-ai", "ivalue"}}, expectedArgs: &stringSliceArgs{v: []string{}}},
 	}
 
@@ -610,20 +610,27 @@ func TestCommand_Run_CustomShellCompleteAcceptsMalformedFlags(t *testing.T) {
 		{testArgs: &stringSliceArgs{v: []string{"--number", "forty-two"}}, expectedOut: "found 0 args"},
 		{testArgs: &stringSliceArgs{v: []string{"--number", "42"}}, expectedOut: "found 0 args"},
 		{testArgs: &stringSliceArgs{v: []string{"--number", "42", "newArg"}}, expectedOut: "found 1 args"},
+		{testArgs: &stringSliceArgs{v: []string{"-an"}}, expectedOut: "found 1 args"},
+		{testArgs: &stringSliceArgs{v: []string{"-ax"}}, expectedOut: "found 1 args"},
+		{testArgs: &stringSliceArgs{v: []string{"-na"}}, expectedOut: "found 1 args"},
+		{testArgs: &stringSliceArgs{v: []string{"-an", "42"}}, expectedOut: "found 0 args"},
 	}
 
 	for _, c := range cases {
 		t.Run(strings.Join(c.testArgs.Slice(), " "), func(t *testing.T) {
 			out := &bytes.Buffer{}
 			cmd := &Command{
-				Writer:                out,
-				EnableShellCompletion: true,
-				Name:                  "bar",
-				Usage:                 "this is for testing",
+				Writer:                 out,
+				EnableShellCompletion:  true,
+				UseShortOptionHandling: true,
+				Name:                   "bar",
+				Usage:                  "this is for testing",
 				Flags: []Flag{
+					&BoolFlag{Name: "a"},
 					&Int64Flag{
-						Name:  "number",
-						Usage: "A number to parse",
+						Name:    "number",
+						Aliases: []string{"n"},
+						Usage:   "A number to parse",
 					},
 				},
 				ShellComplete: func(_ context.Context, cmd *Command) {
@@ -1328,6 +1335,177 @@ func TestCommand_SingleRuneUnicodeFlag(t *testing.T) {
 	assert.Equal(t, []string{"operand"}, args)
 }
 
+func TestCommand_DigitFlag(t *testing.T) {
+	tests := []struct {
+		name          string
+		shortOptions  bool
+		args          []string
+		expectedFour  bool
+		expectedSix   bool
+		expectedLevel string
+		expectedArgs  []string
+	}{
+		{
+			name:         "single digit flag",
+			args:         []string{"app", "-4", "operand"},
+			expectedFour: true,
+			expectedArgs: []string{"operand"},
+		},
+		{
+			name:          "digit flags followed by another flag",
+			args:          []string{"app", "-4", "-6", "-level", "high", "operand"},
+			expectedFour:  true,
+			expectedSix:   true,
+			expectedLevel: "high",
+			expectedArgs:  []string{"operand"},
+		},
+		{
+			name:          "flag name starting with a digit",
+			args:          []string{"app", "-2fa=on", "operand"},
+			expectedLevel: "on",
+			expectedArgs:  []string{"operand"},
+		},
+		{
+			name:         "digit flags in a short option group",
+			shortOptions: true,
+			args:         []string{"app", "-46", "operand"},
+			expectedFour: true,
+			expectedSix:  true,
+			expectedArgs: []string{"operand"},
+		},
+		{
+			name:         "undefined digit flag is still a positional argument",
+			args:         []string{"app", "-5", "-4"},
+			expectedArgs: []string{"-5", "-4"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var four, six bool
+			var level string
+			var args []string
+			cmd := &Command{
+				Name:                   "app",
+				UseShortOptionHandling: test.shortOptions,
+				Flags: []Flag{
+					&BoolFlag{Name: "4"},
+					&BoolFlag{Name: "6"},
+					&StringFlag{Name: "level", Aliases: []string{"2fa"}},
+				},
+				Action: func(_ context.Context, cmd *Command) error {
+					four = cmd.Bool("4")
+					six = cmd.Bool("6")
+					level = cmd.String("level")
+					args = cmd.Args().Slice()
+					return nil
+				},
+			}
+
+			require.NoError(t, cmd.Run(buildTestContext(t), test.args))
+			assert.Equal(t, test.expectedFour, four)
+			assert.Equal(t, test.expectedSix, six)
+			assert.Equal(t, test.expectedLevel, level)
+			assert.Equal(t, test.expectedArgs, args)
+		})
+	}
+}
+
+func TestCommand_NegativeNumberArg_InvalidFlagAccessHandler(t *testing.T) {
+	for _, shortOptions := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shortOptions=%v", shortOptions), func(t *testing.T) {
+			var invalid []string
+			cmd := &Command{
+				UseShortOptionHandling: shortOptions,
+				InvalidFlagAccessHandler: func(_ context.Context, _ *Command, name string) {
+					invalid = append(invalid, name)
+				},
+				Action: func(context.Context, *Command) error { return nil },
+			}
+
+			require.NoError(t, cmd.Run(buildTestContext(t), []string{"app", "-5"}))
+			assert.Empty(t, invalid)
+		})
+	}
+}
+
+func TestCommand_ParseFlags_InvalidFlagAccessHandler(t *testing.T) {
+	tests := []struct {
+		name string
+		cmd  *Command
+		args []string
+		err  string
+	}{
+		{
+			name: "short option group",
+			cmd: &Command{
+				UseShortOptionHandling: true,
+				Flags:                  []Flag{&BoolFlag{Name: "a"}, &BoolFlag{Name: "b"}},
+				Action:                 func(context.Context, *Command) error { return nil },
+			},
+			args: []string{"app", "-ab"},
+		},
+		{
+			name: "short option group with an undefined flag",
+			cmd: &Command{
+				UseShortOptionHandling: true,
+				Flags:                  []Flag{&BoolFlag{Name: "a"}, &BoolFlag{Name: "b"}},
+				Action:                 func(context.Context, *Command) error { return nil },
+			},
+			args: []string{"app", "-ax"},
+			err:  "flag provided but not defined: -ax",
+		},
+		{
+			name: "flag of the default command",
+			cmd: &Command{
+				DefaultCommand: "run",
+				Commands: []*Command{
+					{
+						Name:   "run",
+						Flags:  []Flag{&BoolFlag{Name: "verbose"}},
+						Action: func(context.Context, *Command) error { return nil },
+					},
+				},
+			},
+			args: []string{"app", "--verbose"},
+		},
+		{
+			name: "partial flag in shell completion",
+			cmd: &Command{
+				EnableShellCompletion: true,
+				Flags:                 []Flag{&BoolFlag{Name: "verbose"}},
+				Action:                func(context.Context, *Command) error { return nil },
+			},
+			args: []string{"app", "--ver", "--generate-shell-completion"},
+		},
+		{
+			name: "undefined flag",
+			cmd:  &Command{Action: func(context.Context, *Command) error { return nil }},
+			args: []string{"app", "--undefined"},
+			err:  "flag provided but not defined: -undefined",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var invalid []string
+			test.cmd.Writer = io.Discard
+			test.cmd.ErrWriter = io.Discard
+			test.cmd.InvalidFlagAccessHandler = func(_ context.Context, _ *Command, name string) {
+				invalid = append(invalid, name)
+			}
+
+			err := test.cmd.Run(buildTestContext(t), test.args)
+			if test.err != "" {
+				require.EqualError(t, err, test.err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Empty(t, invalid)
+		})
+	}
+}
+
 func TestCommand_EqualsFlagValueValidation(t *testing.T) {
 	for _, kind := range []string{"int", "bool"} {
 		for _, whitespace := range []string{"", " ", "\t"} {
@@ -1531,7 +1709,7 @@ func TestCommand_UseShortOptionHandlingMultiByteLastFlag(t *testing.T) {
 	assert.Equal(t, []string{"operand"}, args)
 
 	err := newCmd().Run(buildTestContext(t), []string{"app", "-v" + name})
-	assert.EqualError(t, err, "flag needs an argument: "+name)
+	assert.EqualError(t, err, "flag needs an argument: -"+name)
 }
 
 func TestCommand_UseShortOptionHandlingValueForLastFlag(t *testing.T) {
@@ -3027,6 +3205,64 @@ func TestCommand_Run_Help(t *testing.T) {
 	}
 }
 
+func TestCommand_Run_HelpFlagIgnoresNonCommandArguments(t *testing.T) {
+	tests := []struct {
+		args         []string
+		wantContains string
+	}{
+		{
+			args:         []string{"myCLI", "--help", "ciao"},
+			wantContains: "myCLI - My Usage",
+		},
+		{
+			args:         []string{"myCLI", "ciao", "-h"},
+			wantContains: "myCLI - My Usage",
+		},
+		{
+			args:         []string{"myCLI", "command", "ciao", "--help"},
+			wantContains: "myCLI command - Show the version of My CLI",
+		},
+		{
+			args:         []string{"myCLI", "command", "--help", "ciao"},
+			wantContains: "myCLI command - Show the version of My CLI",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			var buf bytes.Buffer
+
+			cmd := &Command{
+				Writer: &buf,
+				Name:   "myCLI",
+				Usage:  "My Usage",
+				Commands: []*Command{
+					{
+						Name: "command",
+						Arguments: []Argument{
+							&StringArg{
+								Name:      "arg1",
+								UsageText: "ARG1",
+							},
+						},
+						Usage: "Show the version of My CLI",
+						Action: func(context.Context, *Command) error {
+							return nil
+						},
+					},
+				},
+				Action: func(context.Context, *Command) error {
+					return nil
+				},
+			}
+
+			err := cmd.Run(buildTestContext(t), tt.args)
+			require.NoError(t, err)
+			require.Contains(t, buf.String(), tt.wantContains)
+		})
+	}
+}
+
 func TestCommand_Run_Version(t *testing.T) {
 	versionArguments := [][]string{{"boom", "--version"}, {"boom", "-v"}}
 
@@ -3427,7 +3663,7 @@ func TestCustomHelpVersionFlags(t *testing.T) {
 
 func TestHandleExitCoder_Default(t *testing.T) {
 	app := buildMinimalTestCommand()
-	_ = app.handleExitCoder(context.Background(), Exit("Default Behavior Error", 42))
+	_ = app.handleExitCoder(t.Context(), Exit("Default Behavior Error", 42))
 
 	output := fakeErrWriter.String()
 	assert.Contains(t, output, "Default", "Expected Default Behavior from Error Handler")
@@ -3440,7 +3676,7 @@ func TestHandleExitCoder_Custom(t *testing.T) {
 		_, _ = fmt.Fprintln(ErrWriter, "I'm a Custom error handler, I print what I want!")
 	}
 
-	_ = cmd.handleExitCoder(context.Background(), Exit("Default Behavior Error", 42))
+	_ = cmd.handleExitCoder(t.Context(), Exit("Default Behavior Error", 42))
 
 	output := fakeErrWriter.String()
 	assert.Contains(t, output, "Custom", "Expected Custom Behavior from Error Handler")
@@ -3807,7 +4043,7 @@ func TestFlagAction(t *testing.T) {
 							if v == 0 {
 								return fmt.Errorf("empty duration")
 							}
-							_, err := fmt.Fprintf(cmd.Root().Writer, v.String()+" ")
+							_, err := fmt.Fprintf(cmd.Root().Writer, "%v ", v)
 							return err
 						},
 					},
@@ -3818,7 +4054,7 @@ func TestFlagAction(t *testing.T) {
 							if v < 0 {
 								return fmt.Errorf("negative float64")
 							}
-							_, err := fmt.Fprintf(cmd.Root().Writer, strconv.FormatFloat(v, 'f', -1, 64)+" ")
+							_, err := fmt.Fprintf(cmd.Root().Writer, "%s ", strconv.FormatFloat(v, 'f', -1, 64))
 							return err
 						},
 					},
@@ -3935,7 +4171,7 @@ func TestLocalSliceFlagAccumulation(t *testing.T) {
 		},
 	}
 
-	err := app.Run(context.Background(), []string{"app", "sub", "-p", "/a", "-p", "/b", "-p", "/c"})
+	err := app.Run(t.Context(), []string{"app", "sub", "-p", "/a", "-p", "/b", "-p", "/c"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4109,12 +4345,12 @@ func TestPersistentFlagIsSet(t *testing.T) {
 		},
 	}
 
-	err := app.Run(context.Background(), []string{"root", "--result", "before", "sub"})
+	err := app.Run(t.Context(), []string{"root", "--result", "before", "sub"})
 	require.NoError(t, err)
 	require.Equal(t, "before", result)
 	require.True(t, resultIsSet)
 
-	err = app.Run(context.Background(), []string{"root", "sub", "--result", "after"})
+	err = app.Run(t.Context(), []string{"root", "sub", "--result", "after"})
 	require.NoError(t, err)
 	require.Equal(t, "after", result)
 	require.True(t, resultIsSet)
@@ -4154,7 +4390,7 @@ func TestDuplicatePersistentFlagUsesEnvSource(t *testing.T) {
 		},
 	}
 
-	err := app.Run(context.Background(), []string{"root", "sub"})
+	err := app.Run(t.Context(), []string{"root", "sub"})
 	require.NoError(t, err)
 	require.Equal(t, "from-env", beforeResult)
 	require.Equal(t, "from-env", actionResult)
@@ -4321,7 +4557,7 @@ func TestRequiredFlagDelayed(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			err := app.Run(context.Background(), test.args)
+			err := app.Run(t.Context(), test.args)
 			if test.errExpected == nil {
 				require.NoError(t, err)
 			} else {
@@ -4350,10 +4586,10 @@ func TestRequiredPersistentFlag(t *testing.T) {
 		},
 	}
 
-	err := app.Run(context.Background(), []string{"root", "sub"})
+	err := app.Run(t.Context(), []string{"root", "sub"})
 	require.Error(t, err)
 
-	err = app.Run(context.Background(), []string{"root", "sub", "--result", "after"})
+	err = app.Run(t.Context(), []string{"root", "sub", "--result", "after"})
 	require.NoError(t, err)
 }
 
@@ -4928,7 +5164,7 @@ func TestCommand_Timestamp(t *testing.T) {
 		},
 	}
 
-	err := pCmd.Run(context.Background(), []string{"foo", "hello"})
+	err := pCmd.Run(t.Context(), []string{"foo", "hello"})
 	assert.NoError(t, err)
 
 	r := require.New(t)
@@ -5078,7 +5314,7 @@ func TestCommand_Args(t *testing.T) {
 			},
 		},
 	}
-	_ = cmd.Run(context.Background(), []string{"", "--myflag", "bat", "baz"})
+	_ = cmd.Run(t.Context(), []string{"", "--myflag", "bat", "baz"})
 
 	r := require.New(t)
 	r.Equal(2, cmd.Args().Len())
@@ -5117,7 +5353,7 @@ func TestCommand_IsSet(t *testing.T) {
 
 	r := require.New(t)
 
-	r.NoError(pCmd.Run(context.Background(), []string{"foo", "frob", "--one-flag", "--top-flag", "--two-flag", "--three-flag", "dds"}))
+	r.NoError(pCmd.Run(t.Context(), []string{"foo", "frob", "--one-flag", "--top-flag", "--two-flag", "--three-flag", "dds"}))
 
 	r.True(cmd.IsSet("one-flag"))
 	r.True(cmd.IsSet("two-flag"))
@@ -5197,16 +5433,16 @@ func TestCommand_NumFlags(t *testing.T) {
 		},
 	}
 
-	_ = cmd.Run(context.Background(), []string{"", "--myflag", "--otherflag=foo"})
-	_ = rootCmd.Run(context.Background(), []string{"", "--myflagGlobal"})
+	_ = cmd.Run(t.Context(), []string{"", "--myflag", "--otherflag=foo"})
+	_ = rootCmd.Run(t.Context(), []string{"", "--myflagGlobal"})
 	require.Equal(t, 2, cmd.NumFlags())
 	actualFlags := cmd.LocalFlagNames()
-	sort.Strings(actualFlags)
+	slices.Sort(actualFlags)
 
 	require.Equal(t, []string{"myflag", "otherflag"}, actualFlags)
 
 	actualFlags = cmd.FlagNames()
-	sort.Strings(actualFlags)
+	slices.Sort(actualFlags)
 
 	require.Equal(t, []string{"myflag", "otherflag"}, actualFlags)
 
@@ -5286,9 +5522,9 @@ func TestCommand_lookupFlag(t *testing.T) {
 			},
 		},
 	}
-	_ = cmd.Run(context.Background(), []string{"--local-flag"})
+	_ = cmd.Run(t.Context(), []string{"--local-flag"})
 	pCmd.Commands = []*Command{cmd}
-	_ = pCmd.Run(context.Background(), []string{"--top-flag"})
+	_ = pCmd.Run(t.Context(), []string{"--top-flag"})
 
 	r := require.New(t)
 
@@ -5507,7 +5743,7 @@ func TestCheckRequiredFlags(t *testing.T) {
 			}
 			args := []string{"foo"}
 			args = append(args, test.parseInput...)
-			_ = cmd.Run(context.Background(), args)
+			_ = cmd.Run(t.Context(), args)
 
 			err := cmd.checkAllRequiredFlags()
 
@@ -5597,6 +5833,69 @@ func TestCommandStringDashOption(t *testing.T) {
 			assert.NoError(t, err)
 
 			assert.Equal(t, "-", cmd.String("b"))
+		})
+	}
+}
+
+func TestCommandReadArgsFromStdinPositionalArgs(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		args  []string
+		want  []string
+	}{
+		{name: "empty", want: []string{}},
+		{name: "whitespace", input: " \t\r\n\u2003", want: []string{}},
+		{name: "token at EOF", input: "file.txt", want: []string{"file.txt"}},
+		{name: "trailing newline", input: "file.txt\n", want: []string{"file.txt"}},
+		{name: "trailing whitespace", input: "file.txt \t\r\n\u2003", want: []string{"file.txt"}},
+		{name: "multiple lines", input: "first.txt\nsecond.txt\n", want: []string{"first.txt", "second.txt"}},
+		{name: "quoted token", input: `"file name.txt"`, want: []string{"file name.txt"}},
+		{name: "quoted whitespace", input: `" "`, want: []string{" "}},
+		{name: "unclosed quote", input: `"file name.txt`, want: []string{"file name.txt"}},
+		{name: "unclosed quoted whitespace", input: `" `, want: []string{}},
+		// Empty quoted stdin strings are currently ignored by the tokenizer.
+		{name: "empty quotes before token", input: `"" file.txt`, want: []string{"file.txt"}},
+		{name: "stdin terminator at EOF", input: "file.txt --", want: []string{"file.txt"}},
+		{name: "stdin terminator", input: "file.txt --\nignored.txt\n", want: []string{"file.txt"}},
+		{name: "empty command line argument", input: "file.txt\n", args: []string{"", "last.txt"}, want: []string{"", "last.txt", "file.txt"}},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actionCalled := false
+			cmd := &Command{
+				Name:              "app",
+				Reader:            strings.NewReader(test.input),
+				ReadArgsFromStdin: true,
+				Action: func(_ context.Context, c *Command) error {
+					actionCalled = true
+					require.Equal(t, test.want, c.Args().Slice())
+					return nil
+				},
+			}
+			require.NoError(t, cmd.Run(t.Context(), append([]string{"app"}, test.args...)))
+			require.True(t, actionCalled)
+		})
+	}
+}
+
+func TestCommandReadArgsFromStdinReadError(t *testing.T) {
+	readErr := errors.New("stdin read failed")
+	for _, input := range []string{"", "file.txt", "file.txt\n"} {
+		t.Run(input, func(t *testing.T) {
+			actionCalled := false
+			cmd := &Command{
+				Name:              "app",
+				Reader:            io.MultiReader(strings.NewReader(input), iotest.ErrReader(readErr)),
+				ReadArgsFromStdin: true,
+				Action: func(_ context.Context, _ *Command) error {
+					actionCalled = true
+					return nil
+				},
+			}
+			require.ErrorIs(t, cmd.Run(t.Context(), []string{"app"}), readErr)
+			require.False(t, actionCalled)
 		})
 	}
 }
@@ -5722,16 +6021,9 @@ func TestCommandReadArgsFromStdIn(t *testing.T) {
 		t.Run(tst.name, func(t *testing.T) {
 			r := require.New(t)
 
-			fp, err := os.CreateTemp("", "readargs")
-			r.NoError(err)
-			_, err = fp.Write([]byte(tst.input))
-			r.NoError(err)
-			fp.Close()
-
 			cmd := buildMinimalTestCommand()
 			cmd.ReadArgsFromStdin = true
-			cmd.Reader, err = os.Open(fp.Name())
-			r.NoError(err)
+			cmd.Reader = strings.NewReader(tst.input)
 			cmd.Flags = []Flag{
 				&Int64Flag{
 					Name: "if",
@@ -5756,7 +6048,7 @@ func TestCommandReadArgsFromStdIn(t *testing.T) {
 				return nil
 			}
 
-			err = cmd.Run(context.Background(), tst.args)
+			err := cmd.Run(t.Context(), tst.args)
 			if !tst.expectError {
 				r.NoError(err)
 				r.True(actionCalled)
@@ -5769,7 +6061,7 @@ func TestCommandReadArgsFromStdIn(t *testing.T) {
 
 func TestZeroValueCommand(t *testing.T) {
 	var cmd Command
-	assert.NoError(t, cmd.Run(context.Background(), []string{"foo"}))
+	assert.NoError(t, cmd.Run(t.Context(), []string{"foo"}))
 }
 
 func TestCommandInvalidName(t *testing.T) {
@@ -5846,6 +6138,298 @@ func TestCommandSliceFlagSeparatorFromEnvVar(t *testing.T) {
 	r := require.New(t)
 	r.NoError(cmd.Run(buildTestContext(t), []string{"app"}))
 	r.Equal([]string{"0", "1", "2"}, cmd.Value("foo"))
+}
+
+// A command that does not set SliceFlagSeparator uses the separator of its
+// nearest ancestor that sets one, wherever --foo is defined and wherever its
+// value comes from. DisableSliceFlagSeparator is not inherited.
+func TestCommandSliceFlagSeparatorInheritance(t *testing.T) {
+	tests := []struct {
+		name        string
+		rootSep     string
+		rootDisable bool
+		subSep      string
+		subDisable  bool
+		flagOn      string      // command that defines --foo: root, sub or leaf
+		flag        func() Flag // --foo, a StringSliceFlag if nil
+		env         string      // value of APP_FOO
+		set         string      // value the Action passes to cmd.Set
+		args        []string
+		want        any
+	}{
+		{
+			name:    "sub flag",
+			rootSep: ";",
+			flagOn:  "sub",
+			args:    []string{"root", "sub", "--foo", "a;b,c"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "sub int slice flag",
+			rootSep: ";",
+			flagOn:  "sub",
+			flag:    func() Flag { return &IntSliceFlag{Name: "foo"} },
+			args:    []string{"root", "sub", "--foo", "1;2"},
+			want:    []int{1, 2},
+		},
+		{
+			name:    "sub map flag",
+			rootSep: ";",
+			flagOn:  "sub",
+			flag:    func() Flag { return &StringMapFlag{Name: "foo"} },
+			args:    []string{"root", "sub", "--foo", "a=1,2;b=3"},
+			want:    map[string]string{"a": "1,2", "b": "3"},
+		},
+		{
+			name:    "root flag before sub",
+			rootSep: ";",
+			flagOn:  "root",
+			args:    []string{"root", "--foo", "a;b,c", "sub"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "root flag after sub",
+			rootSep: ";",
+			flagOn:  "root",
+			args:    []string{"root", "sub", "--foo", "a;b,c"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "leaf flag",
+			rootSep: ";",
+			flagOn:  "leaf",
+			args:    []string{"root", "sub", "leaf", "--foo", "a;b,c"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "sub flag from env",
+			rootSep: ";",
+			flagOn:  "sub",
+			flag:    func() Flag { return &StringSliceFlag{Name: "foo", Sources: EnvVars("APP_FOO")} },
+			env:     "a;b,c",
+			args:    []string{"root", "sub"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "sub flag from cmd.Set",
+			rootSep: ";",
+			flagOn:  "sub",
+			set:     "a;b,c",
+			args:    []string{"root", "sub"},
+			want:    []string{"a", "b,c"},
+		},
+		{
+			name:    "sub separator wins",
+			rootSep: ";",
+			subSep:  "|",
+			flagOn:  "sub",
+			args:    []string{"root", "sub", "--foo", "a|b;c"},
+			want:    []string{"a", "b;c"},
+		},
+		{
+			name:    "nearest ancestor wins",
+			rootSep: ";",
+			subSep:  "|",
+			flagOn:  "leaf",
+			args:    []string{"root", "sub", "leaf", "--foo", "a|b;c"},
+			want:    []string{"a", "b;c"},
+		},
+		{
+			name:    "sub sets the default back",
+			rootSep: ";",
+			subSep:  ",",
+			flagOn:  "sub",
+			args:    []string{"root", "sub", "--foo", "a;b,c"},
+			want:    []string{"a;b", "c"},
+		},
+		// DisableSliceFlagSeparator stays per command (#1856). These rows pin
+		// today's behaviour: it applies to the values its command parses,
+		// including an ancestor's flag given after its name, and subcommands
+		// do not inherit it.
+		{
+			name:       "sub disable",
+			rootSep:    ";",
+			subDisable: true,
+			flagOn:     "sub",
+			args:       []string{"root", "sub", "--foo", "a;b,c"},
+			want:       []string{"a;b,c"},
+		},
+		{
+			name:       "sub disable, root flag after sub",
+			rootSep:    ";",
+			subDisable: true,
+			flagOn:     "root",
+			args:       []string{"root", "sub", "--foo", "a;b,c"},
+			want:       []string{"a;b,c"},
+		},
+		{
+			name:        "root disable, root flag before sub",
+			rootDisable: true,
+			flagOn:      "root",
+			args:        []string{"root", "--foo", "a,b", "sub"},
+			want:        []string{"a,b"},
+		},
+		{
+			name:        "root disable, root flag after sub",
+			rootDisable: true,
+			flagOn:      "root",
+			args:        []string{"root", "sub", "--foo", "a,b"},
+			want:        []string{"a", "b"},
+		},
+		// Disable is not inherited, but the separator still is, as in v3.5.0.
+		{
+			name:       "sub disable, leaf flag",
+			rootSep:    ";",
+			subDisable: true,
+			flagOn:     "leaf",
+			args:       []string{"root", "sub", "leaf", "--foo", "a;b,c"},
+			want:       []string{"a", "b,c"},
+		},
+		{
+			name:        "root disable and separator, sub flag",
+			rootSep:     ";",
+			rootDisable: true,
+			flagOn:      "sub",
+			args:        []string{"root", "sub", "--foo", "a;b,c"},
+			want:        []string{"a", "b,c"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.env != "" {
+				t.Setenv("APP_FOO", test.env)
+			}
+
+			var got any
+			action := func(_ context.Context, cmd *Command) error {
+				if test.set != "" {
+					if err := cmd.Set("foo", test.set); err != nil {
+						return err
+					}
+				}
+				got = cmd.Value("foo")
+				return nil
+			}
+
+			leaf := &Command{Name: "leaf", Action: action}
+			sub := &Command{
+				Name:                      "sub",
+				SliceFlagSeparator:        test.subSep,
+				DisableSliceFlagSeparator: test.subDisable,
+				Commands:                  []*Command{leaf},
+				Action:                    action,
+			}
+			root := &Command{
+				Name:                      "root",
+				SliceFlagSeparator:        test.rootSep,
+				DisableSliceFlagSeparator: test.rootDisable,
+				Commands:                  []*Command{sub},
+			}
+
+			var foo Flag = &StringSliceFlag{Name: "foo"}
+			if test.flag != nil {
+				foo = test.flag()
+			}
+			owner := map[string]*Command{"root": root, "sub": sub, "leaf": leaf}[test.flagOn]
+			owner.Flags = []Flag{foo}
+
+			r := require.New(t)
+			r.NoError(root.Run(buildTestContext(t), test.args))
+			r.Equal(test.want, got)
+		})
+	}
+}
+
+// A command that does not set MapFlagKeyValueSeparator uses the separator of
+// its nearest ancestor that sets one, as with SliceFlagSeparator.
+func TestCommandMapFlagKeyValueSeparatorInheritance(t *testing.T) {
+	tests := []struct {
+		name         string
+		rootSliceSep string
+		rootSep      string
+		subSep       string
+		flagOn       string // command that defines --foo: root, sub or leaf
+		args         []string
+		want         map[string]string
+	}{
+		{
+			name:    "sub flag",
+			rootSep: ":",
+			flagOn:  "sub",
+			args:    []string{"root", "sub", "--foo", "a:1=2"},
+			want:    map[string]string{"a": "1=2"},
+		},
+		{
+			name:    "root flag after sub",
+			rootSep: ":",
+			flagOn:  "root",
+			args:    []string{"root", "sub", "--foo", "a:1=2"},
+			want:    map[string]string{"a": "1=2"},
+		},
+		{
+			name:    "leaf flag",
+			rootSep: ":",
+			flagOn:  "leaf",
+			args:    []string{"root", "sub", "leaf", "--foo", "a:1=2"},
+			want:    map[string]string{"a": "1=2"},
+		},
+		{
+			name:    "nearest ancestor wins",
+			rootSep: ":",
+			subSep:  "@",
+			flagOn:  "leaf",
+			args:    []string{"root", "sub", "leaf", "--foo", "a@1:2"},
+			want:    map[string]string{"a": "1:2"},
+		},
+		{
+			name:    "sub sets the default back",
+			rootSep: ":",
+			subSep:  "=",
+			flagOn:  "sub",
+			args:    []string{"root", "sub", "--foo", "a=1:2"},
+			want:    map[string]string{"a": "1:2"},
+		},
+		{
+			name:         "with root SliceFlagSeparator",
+			rootSliceSep: ";",
+			rootSep:      ":",
+			flagOn:       "sub",
+			args:         []string{"root", "sub", "--foo", "a:1;b:2"},
+			want:         map[string]string{"a": "1", "b": "2"},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var got any
+			action := func(_ context.Context, cmd *Command) error {
+				got = cmd.Value("foo")
+				return nil
+			}
+
+			leaf := &Command{Name: "leaf", Action: action}
+			sub := &Command{
+				Name:                     "sub",
+				MapFlagKeyValueSeparator: test.subSep,
+				Commands:                 []*Command{leaf},
+				Action:                   action,
+			}
+			root := &Command{
+				Name:                     "root",
+				SliceFlagSeparator:       test.rootSliceSep,
+				MapFlagKeyValueSeparator: test.rootSep,
+				Commands:                 []*Command{sub},
+			}
+
+			owner := map[string]*Command{"root": root, "sub": sub, "leaf": leaf}[test.flagOn]
+			owner.Flags = []Flag{&StringMapFlag{Name: "foo"}}
+
+			r := require.New(t)
+			r.NoError(root.Run(buildTestContext(t), test.args))
+			r.Equal(test.want, got)
+		})
+	}
 }
 
 func TestCommandMapKeyValueFlagSeparator(t *testing.T) {
@@ -5937,7 +6521,7 @@ func TestStringFlagTerminator(t *testing.T) {
 				},
 			}
 
-			err := cmd.Run(context.Background(), tc.input)
+			err := cmd.Run(t.Context(), tc.input)
 			if tc.expectErr {
 				assert.Error(t, err)
 				if err != nil {
@@ -6015,7 +6599,7 @@ func TestBoolFlagTerminator(t *testing.T) {
 				},
 			}
 
-			err := cmd.Run(context.Background(), tc.input)
+			err := cmd.Run(t.Context(), tc.input)
 			if tc.expectErr {
 				assert.Error(t, err)
 				if err != nil {
@@ -6102,7 +6686,7 @@ func TestSliceStringFlagParsing(t *testing.T) {
 		sliceVal = nil
 
 		t.Run(tc.name, func(t *testing.T) {
-			err := tc.cmd.Run(context.Background(), tc.input)
+			err := tc.cmd.Run(t.Context(), tc.input)
 			if tc.expectErr {
 				assert.Error(t, err)
 				if err != nil {
@@ -6741,6 +7325,41 @@ func TestCommand_ExclusiveFlagsWithOnUsageError(t *testing.T) {
 	require.ErrorIs(t, actualErr, expectedErr)
 }
 
+func TestCommand_ExclusiveFlagsPersistentWithOnUsageError(t *testing.T) {
+	// The command that runs reports a parent group error, as it does for a
+	// missing required flag, wherever the flags are on the command line.
+	for _, args := range [][]string{
+		{"root", "sub"},
+		{"root", "--alpha", "a", "--beta", "b", "sub"},
+		{"root", "sub", "--alpha", "a", "--beta", "b"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var calls []string
+			onUsageError := func(_ context.Context, cmd *Command, err error, _ bool) error {
+				calls = append(calls, cmd.Name)
+				return err
+			}
+			cmd := &Command{
+				Name:      "root",
+				ErrWriter: io.Discard,
+				MutuallyExclusiveFlags: []MutuallyExclusiveFlags{{
+					Required: true,
+					Flags:    [][]Flag{{&StringFlag{Name: "alpha"}}, {&StringFlag{Name: "beta"}}},
+				}},
+				OnUsageError: onUsageError,
+				Commands: []*Command{{
+					Name:         "sub",
+					OnUsageError: onUsageError,
+					Action:       func(context.Context, *Command) error { return nil },
+				}},
+			}
+
+			require.Error(t, cmd.Run(buildTestContext(t), args))
+			assert.Equal(t, []string{"sub"}, calls)
+		})
+	}
+}
+
 func TestCommand_ExclusiveFlagsWithAfter(t *testing.T) {
 	var called bool
 	cmd := &Command{
@@ -6797,7 +7416,7 @@ func TestCommand_ParallelRun(t *testing.T) {
 				},
 			}
 
-			if err := cmd.Run(context.Background(), nil); err != nil {
+			if err := cmd.Run(t.Context(), nil); err != nil {
 				fmt.Printf("%s\n", err)
 			}
 		})
@@ -6821,6 +7440,12 @@ func TestCommand_ExclusiveFlagsPersistent(t *testing.T) {
 			MutuallyExclusiveFlags: exclusiveGroup("alpha", "beta"),
 			Commands:               []*Command{{Name: "sub", Action: noop}},
 		}
+	}
+
+	newRequiredCmd := func() *Command {
+		cmd := newBaseCmd()
+		cmd.MutuallyExclusiveFlags[0].Required = true
+		return cmd
 	}
 
 	tests := []struct {
@@ -6886,6 +7511,27 @@ func TestCommand_ExclusiveFlagsPersistent(t *testing.T) {
 				return cmd
 			},
 			args: []string{"root", "sub", "--alpha", "hello", "--gamma", "world"},
+		},
+		{
+			name:  "required flag after subcommand name",
+			setup: newRequiredCmd,
+			args:  []string{"root", "sub", "--alpha", "hello"},
+		},
+		{
+			name:  "required flag before subcommand name",
+			setup: newRequiredCmd,
+			args:  []string{"root", "--alpha", "hello", "sub"},
+		},
+		{
+			name:    "required flag missing errors",
+			setup:   newRequiredCmd,
+			args:    []string{"root", "sub"},
+			wantErr: "one of these flags needs to be provided",
+		},
+		{
+			name:  "required flag missing is ok for help",
+			setup: newRequiredCmd,
+			args:  []string{"root", "help", "sub"},
 		},
 	}
 
@@ -6986,6 +7632,56 @@ func TestEmptyPositionalArgsAfterFlag(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, tc.ExpectedArgs, args)
 			assert.Equal(t, tc.ExpectedFlag, flagVal)
+		})
+	}
+}
+
+func TestCommand_BooleanEqualsValue(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		inverse bool
+		wantErr bool
+		want    bool
+	}{
+		{name: "empty long value", args: []string{"--enabled="}, wantErr: true},
+		{name: "empty short value", args: []string{"-e="}, wantErr: true},
+		{name: "empty grouped value", args: []string{"-ve="}, wantErr: true},
+		{name: "empty inverse-capable positive value", args: []string{"--enabled="}, inverse: true, wantErr: true},
+		{name: "bare long flag", args: []string{"--enabled"}, want: true},
+		{name: "explicit false", args: []string{"--enabled=false"}},
+		{name: "grouped false", args: []string{"-ve=false"}},
+		{name: "bare grouped flags", args: []string{"-ve"}, want: true},
+		{name: "bare inverse flag", args: []string{"--no-enabled"}, inverse: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var called bool
+			var enabled bool
+			var flag Flag = &BoolFlag{Name: "enabled", Aliases: []string{"e"}}
+			if tt.inverse {
+				flag = &BoolWithInverseFlag{Name: "enabled", Aliases: []string{"e"}, Value: true}
+			}
+			cmd := &Command{
+				UseShortOptionHandling: true,
+				Writer:                 io.Discard,
+				ErrWriter:              io.Discard,
+				Flags:                  []Flag{&BoolFlag{Name: "v"}, flag},
+				Action: func(_ context.Context, cmd *Command) error {
+					called = true
+					enabled = cmd.Bool("enabled")
+					return nil
+				},
+			}
+			err := cmd.Run(buildTestContext(t), append([]string{"app"}, tt.args...))
+			if tt.wantErr {
+				require.ErrorContains(t, err, "parse error")
+				assert.False(t, called)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, called)
+			assert.Equal(t, tt.want, enabled)
 		})
 	}
 }
@@ -7576,4 +8272,64 @@ func TestCommand_DeprecatedStillRuns(t *testing.T) {
 
 	require.NoError(t, cmd.Run(buildTestContext(t), []string{"app", "old", "--old-flag", "v"}))
 	assert.Equal(t, "v", got)
+}
+
+func TestCommand_RunAgainParsesFlagsFromScratch(t *testing.T) {
+	// A Command that is run again must not carry the flags of one run
+	// into the next: no duplicate or conflicting flag, no stale count.
+	var (
+		name    string
+		env     bool
+		verbose int
+	)
+	cmd := &Command{
+		Name: "app",
+		Flags: []Flag{
+			&StringFlag{Name: "name", OnlyOnce: true},
+			&BoolWithInverseFlag{Name: "env"},
+			&BoolFlag{Name: "verbose", Aliases: []string{"v"}},
+		},
+		Action: func(_ context.Context, cmd *Command) error {
+			name = cmd.String("name")
+			env = cmd.Bool("env")
+			verbose = cmd.Count("verbose")
+			return nil
+		},
+	}
+
+	r := require.New(t)
+
+	r.NoError(cmd.Run(buildTestContext(t), []string{"app", "--name", "a", "--env", "-v", "-v"}))
+	r.Equal("a", name)
+	r.True(env)
+	r.Equal(2, verbose)
+
+	r.NoError(cmd.Run(buildTestContext(t), []string{"app", "--name", "b", "--no-env", "-v"}))
+	r.Equal("b", name)
+	r.False(env)
+	r.Equal(1, verbose)
+}
+
+func TestCommand_RunAgainChecksRequiredFlagsAndSources(t *testing.T) {
+	cmd := &Command{
+		Name:      "app",
+		Writer:    io.Discard,
+		ErrWriter: io.Discard,
+		Flags: []Flag{
+			&StringFlag{Name: "name", Required: true, Sources: EnvVars("APP_NAME")},
+		},
+		Action: func(context.Context, *Command) error { return nil },
+	}
+
+	r := require.New(t)
+
+	r.NoError(cmd.Run(buildTestContext(t), []string{"app", "--name", "a"}))
+	r.True(cmd.IsSet("name"))
+
+	r.EqualError(cmd.Run(buildTestContext(t), []string{"app"}), `Required flag "name" not set`)
+	r.False(cmd.IsSet("name"))
+
+	t.Setenv("APP_NAME", "from-env")
+	r.NoError(cmd.Run(buildTestContext(t), []string{"app"}))
+	r.Equal("from-env", cmd.String("name"))
 }

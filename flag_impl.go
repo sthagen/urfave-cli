@@ -64,7 +64,7 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 	Required         bool                                     `json:"required"`         // whether the flag is required or not
 	Hidden           bool                                     `json:"hidden"`           // whether to hide the flag in help output
 	Deprecated       string                                   `json:"deprecated"`       // deprecation message, if set a warning is printed when the flag is set
-	Local            bool                                     `json:"local"`            // whether the flag needs to be applied to subcommands as well
+	Local            bool                                     `json:"local"`            // whether the flag is only for this command and not accepted by subcommands
 	Value            T                                        `json:"defaultValue"`     // default value for this flag if not set by from any source
 	Destination      *T                                       `json:"-"`                // destination pointer for value when set
 	Aliases          []string                                 `json:"aliases"`          // Aliases that are allowed for this flag
@@ -91,6 +91,11 @@ type FlagBase[T any, C any, VC ValueCreator[T, C]] struct {
 // string if the flag takes no value at all.
 func (f *FlagBase[T, C, V]) GetValue() string {
 	var v V
+	// Format through a value created with the flag's Config, so that e.g.
+	// IntegerConfig.Base is honored
+	if cv, ok := v.Create(f.Value, new(T), f.Config).(interface{ ToString(T) string }); ok {
+		return cv.ToString(f.Value)
+	}
 	return v.ToString(f.Value)
 }
 
@@ -149,8 +154,19 @@ func (f *FlagBase[T, C, V]) PostParse() error {
 		// hides a later source in the chain.
 		emptyIsValue := kind == reflect.String || kind == reflect.Bool
 
+		// No bool, number, duration or timestamp can contain surrounding
+		// whitespace, such as the newline a file usually ends in, so it is
+		// dropped from a source's value for those. Strings keep it unless
+		// StringConfig.TrimSpace is set, and slices already trim each
+		// non-string element.
+		_, isTime := any(f.Value).(time.Time)
+		trimSpace := (kind >= reflect.Bool && kind <= reflect.Float64) || isTime
+
 		for _, source := range f.Sources.Chain {
 			val, found := source.Lookup()
+			if trimSpace {
+				val = strings.TrimSpace(val)
+			}
 			if !found || (val == "" && !emptyIsValue) {
 				continue
 			}
@@ -209,6 +225,11 @@ func (f *FlagBase[T, C, V]) getTypedValue() T {
 
 func (f *FlagBase[T, C, V]) PreParse() error {
 	f.value = f.newValue()
+	// flag state is per-run: a Command that is run again (tests, REPL,
+	// embedded use) must not carry one run's flags into the next
+	f.count = 0
+	f.hasBeenSet = false
+	f.fromSource = false
 
 	// Validate the given default or values set from external sources as well
 	if f.Validator != nil && f.ValidateDefaults {
@@ -343,6 +364,11 @@ func (f *FlagBase[T, C, V]) GetEnvVars() []string {
 func (f *FlagBase[T, C, V]) TakesValue() bool {
 	var t T
 	return reflect.TypeOf(t) == nil || reflect.TypeOf(t).Kind() != reflect.Bool
+}
+
+// takesFile returns true if the flag's value is a file path, for shell completion
+func (f *FlagBase[T, C, V]) takesFile() bool {
+	return f.TakesFile && f.TakesValue()
 }
 
 // GetDefaultText returns the default text for this flag

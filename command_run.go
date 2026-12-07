@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"unicode"
 )
 
-type helpShownKey struct{}
+type (
+	helpShownKey struct{}
+	helpFlagKey  struct{}
+	runArgsKey   struct{}
+)
 
 func (cmd *Command) parseArgsFromStdin() ([]string, error) {
 	type state int
@@ -31,15 +36,13 @@ outer:
 		if err == io.EOF {
 			switch st {
 			case stateSearchForToken:
-				if token != "--" {
+				if token != "" && token != "--" {
 					args = append(args, token)
 				}
 			case stateSearchForString:
 				// make sure string is not empty
-				for _, t := range token {
-					if !unicode.IsSpace(t) {
-						args = append(args, token)
-					}
+				if strings.TrimSpace(token) != "" {
+					args = append(args, token)
 				}
 			}
 			break outer
@@ -130,6 +133,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		// into the next
 		cmd.shellCompletion = false
 		cmd.shellCompletionPastDoubleDash = false
+		ctx = context.WithValue(ctx, runArgsKey{}, osArgs)
 		cmd.shellCompletion, osArgs = checkShellCompleteFlag(cmd, osArgs)
 
 		tracef("setting cmd.shellCompletion=%[1]v from checkShellCompleteFlag (cmd=%[2]q)", cmd.shellCompletion && cmd.EnableShellCompletion, cmd.Name)
@@ -222,6 +226,7 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 
 	if cmd.checkHelp() {
 		ctx = context.WithValue(ctx, helpShownKey{}, true)
+		ctx = context.WithValue(ctx, helpFlagKey{}, true)
 		return ctx, helpCommandAction(ctx, cmd)
 	} else {
 		tracef("no help is wanted (cmd=%[1]q)", cmd.Name)
@@ -259,28 +264,6 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 				}
 			}
 		}()
-	}
-
-	// Walk the parent chain to check mutually exclusive flag groups
-	// defined on ancestor commands, since persistent flags are inherited.
-	for pCmd := cmd; pCmd != nil; pCmd = pCmd.parent {
-		for _, grp := range pCmd.MutuallyExclusiveFlags {
-			if err := grp.check(cmd); err != nil {
-				if cmd.OnUsageError != nil {
-					err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
-				} else {
-					fmt.Fprintf(cmd.Root().ErrWriter, "Incorrect Usage: %s\n\n", err.Error())
-					if cmd.parent == nil {
-						_ = ShowRootCommandHelp(cmd)
-					} else {
-						if err := ShowCommandHelp(ctx, cmd.parent, cmd.Name); err != nil {
-							_ = ShowSubcommandHelp(cmd)
-						}
-					}
-				}
-				return ctx, err
-			}
-		}
 	}
 
 	var subCmd *Command
@@ -327,6 +310,34 @@ func (cmd *Command) run(ctx context.Context, osArgs []string) (_ context.Context
 		// from the sub command.
 		ctx, err = subCmd.run(ctx, cmd.Args().Slice())
 		return ctx, err
+	}
+
+	// Walk the parent chain to check mutually exclusive flag groups
+	// defined on ancestor commands, since persistent flags are inherited.
+	// Only the command that is actually executed checks them: a subcommand
+	// parses the inherited flags that follow its name, so an ancestor that
+	// checked its group before dispatching would not see them.
+	// The help and completion commands skip this, as they skip required flags.
+	if !cmd.builtInHelp && !cmd.isCompletionCommand {
+		for pCmd := cmd; pCmd != nil; pCmd = pCmd.parent {
+			for _, grp := range pCmd.MutuallyExclusiveFlags {
+				if err := grp.check(cmd); err != nil {
+					if cmd.OnUsageError != nil {
+						err = cmd.OnUsageError(ctx, cmd, err, cmd.parent != nil)
+					} else {
+						fmt.Fprintf(cmd.Root().ErrWriter, "Incorrect Usage: %s\n\n", err.Error())
+						if cmd.parent == nil {
+							_ = ShowRootCommandHelp(cmd)
+						} else {
+							if err := ShowCommandHelp(ctx, cmd.parent, cmd.Name); err != nil {
+								_ = ShowSubcommandHelp(cmd)
+							}
+						}
+					}
+					return ctx, err
+				}
+			}
+		}
 	}
 
 	// This code path is the innermost command execution. Here we actually

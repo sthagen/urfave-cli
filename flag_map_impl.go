@@ -3,8 +3,9 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -19,9 +20,7 @@ type MapBase[T any, C any, VC ValueCreator[T, C]] struct {
 
 func (i MapBase[T, C, VC]) Create(val map[string]T, p *map[string]T, c C) Value {
 	*p = map[string]T{}
-	for k, v := range val {
-		(*p)[k] = v
-	}
+	maps.Copy(*p, val)
 	var t T
 	np := new(T)
 	var vc VC
@@ -40,8 +39,12 @@ func (i MapBase[T, C, VC]) Create(val map[string]T, p *map[string]T, c C) Value 
 
 // NewMapBase makes a *MapBase with default values
 func NewMapBase[T any, C any, VC ValueCreator[T, C]](defaults map[string]T) *MapBase[T, C, VC] {
+	var t T
+	var c C
+	var vc VC
 	return &MapBase[T, C, VC]{
-		dict: &defaults,
+		dict:  &defaults,
+		value: vc.Create(t, new(T), c),
 	}
 }
 
@@ -59,14 +62,14 @@ func (i *MapBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConfig
 
 // Set parses the value and appends it to the list of values
 func (i *MapBase[T, C, VC]) Set(value string) error {
-	if !i.hasBeenSet {
+	if !i.hasBeenSet || *i.dict == nil {
 		*i.dict = map[string]T{}
 		i.hasBeenSet = true
 	}
 
-	if strings.HasPrefix(value, slPfx) {
+	if s, ok := strings.CutPrefix(value, slPfx()); ok {
 		// Deserializing assumes overwrite
-		_ = json.Unmarshal([]byte(strings.Replace(value, slPfx, "", 1)), &i.dict)
+		_ = json.Unmarshal([]byte(s), i.dict)
 		i.hasBeenSet = true
 		return nil
 	}
@@ -114,7 +117,7 @@ func (i *MapBase[T, C, VC]) String() string {
 // Serialize allows MapBase to fulfill Serializer
 func (i *MapBase[T, C, VC]) Serialize() string {
 	jsonBytes, _ := json.Marshal(i.dict)
-	return fmt.Sprintf("%s%s", slPfx, string(jsonBytes))
+	return fmt.Sprintf("%s%s", slPfx(), string(jsonBytes))
 }
 
 // Value returns the mapping of values set by this flag
@@ -144,6 +147,6 @@ func sortedKeys[T any](dict map[string]T) []string {
 	for k := range dict {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	return keys
 }

@@ -11,6 +11,10 @@ import (
 // ToFishCompletion creates a fish completion string for the `*Command`
 // The function errors if either parsing or writing of the string fails.
 func (cmd *Command) ToFishCompletion() (string, error) {
+	// The completions of a subcommand are scoped by its lineage, which needs
+	// the parent links that are otherwise only set up by Run
+	cmd.setupCommandGraph()
+
 	var w bytes.Buffer
 	if err := cmd.writeFishCompletionTemplate(&w); err != nil {
 		return "", err
@@ -71,10 +75,10 @@ func prepareFishCommands(binary string, parent *Command) []string {
 				command.Name,
 			)
 
-			if command.Usage != "" {
+			if usage := completionUsage(command.Usage); usage != "" {
 				fmt.Fprintf(&completion,
 					" -d '%s'",
-					escapeSingleQuotes(command.Usage))
+					escapeSingleQuotes(usage))
 			}
 			completions = append(completions, completion.String())
 		}
@@ -115,6 +119,15 @@ func prepareFishCommands(binary string, parent *Command) []string {
 
 func prepareFishFlags(binary string, owner *Command) []string {
 	flags := owner.VisibleFlags()
+	// a subcommand also accepts the persistent flags of its ancestors, which
+	// its help lists as global options, unless it skips flag parsing
+	if !owner.SkipFlagParsing {
+		for _, fl := range owner.VisiblePersistentFlags() {
+			if !hasFlag(flags, fl) {
+				flags = append(flags, fl)
+			}
+		}
+	}
 	completions := []string{}
 	for _, f := range flags {
 		completion := &strings.Builder{}
@@ -143,10 +156,10 @@ func prepareFishFlags(binary string, owner *Command) []string {
 				completion.WriteString(" -r")
 			}
 
-			if flag.GetUsage() != "" {
+			if usage := completionUsage(flag.GetUsage()); usage != "" {
 				fmt.Fprintf(completion,
 					" -d '%s'",
-					escapeSingleQuotes(flag.GetUsage()))
+					escapeSingleQuotes(usage))
 			}
 		}
 
@@ -157,16 +170,10 @@ func prepareFishFlags(binary string, owner *Command) []string {
 }
 
 func fishAddFileFlag(flag Flag, completion *strings.Builder) {
-	switch f := flag.(type) {
-	case *StringFlag:
-		if f.TakesFile {
-			return
-		}
-	case *StringSliceFlag:
-		if f.TakesFile {
-			return
-		}
+	if f, ok := flag.(interface{ takesFile() bool }); ok && f.takesFile() {
+		return
 	}
+	// -f stops fish from completing file names for the flag's value
 	completion.WriteString(" -f")
 }
 

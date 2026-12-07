@@ -42,7 +42,7 @@ func main() {
 Running this program with an argument gives the following output
 
 ```sh-session
-$ greet friend
+$ greet Friend
 Hello "Friend"
 ```
 
@@ -70,7 +70,7 @@ func main() {
 		Action: func(ctx context.Context, cmd *cli.Command) error {
 			fmt.Printf("Number of args : %d\n", cmd.Args().Len())
 			var out string
-			for i := 0; i < cmd.Args().Len(); i++ {
+			for i := range cmd.Args().Len() {
 				out = out + fmt.Sprintf(" %v", cmd.Args().Get(i))
 			}
 			fmt.Printf("Hello%v", out)
